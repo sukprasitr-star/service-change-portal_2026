@@ -1,0 +1,379 @@
+
+import React, { useState, useEffect, useMemo } from 'react';
+import { ChangeRequest, Month, Holiday, Activity, ContactDetail, User } from './types';
+import { MONTHS, REQUEST_TEAMS, USERS } from './constants';
+import TaskTable from './components/TaskTable';
+import TaskCalendar from './components/TaskCalendar';
+import TaskForm from './components/TaskForm';
+import HolidayModal from './components/HolidayModal';
+import ActivityModal from './components/ActivityModal';
+import LoginPage from './components/LoginPage';
+import Dashboard from './components/Dashboard';
+import * as XLSX from 'https://esm.sh/xlsx@0.18.5';
+
+const INITIAL_HOLIDAYS: Holiday[] = [
+  { id: 'h1', date: '2026-01-01', name: "วันขึ้นปีใหม่ (New Year's Day)", month: Month.JAN },
+  { id: 'h2', date: '2026-02-12', name: "วันมาฆบูชา (Makha Bucha Day)", month: Month.FEB },
+  { id: 'h3', date: '2026-04-06', name: "วันจักรี (Chakri Day)", month: Month.APR },
+  { id: 'h4', date: '2026-04-13', name: "วันสงกรานต์ (Songkran Festival)", month: Month.APR },
+  { id: 'h5', date: '2026-04-14', name: "วันสงกรานต์ (Songkran Festival)", month: Month.APR },
+  { id: 'h6', date: '2026-04-15', name: "วันสงกรานต์ (Songkran Festival)", month: Month.APR },
+  { id: 'h7', date: '2026-05-01', name: "วันแรงงานแห่งชาติ (Labor Day)", month: Month.MAY },
+  { id: 'h8', date: '2026-05-04', name: "วันฉัตรมงคล (Coronation Day)", month: Month.MAY },
+  { id: 'h9', date: '2026-06-03', name: "วันเฉลิมพระชนมพรรษาพระราชินี (Queen Suthida's Birthday)", month: Month.JUN },
+  { id: 'h10', date: '2026-07-28', name: "วันเฉลิมพระชนมพรรษา ร.10 (King Vajiralongkorn's Birthday)", month: Month.JUL },
+  { id: 'h11', date: '2026-08-12', name: "วันแม่แห่งชาติ (Mother's Day)", month: Month.AUG },
+  { id: 'h12', date: '2026-10-13', name: "วันคล้ายวันสวรรคต ร.9 (King Bhumibol Memorial Day)", month: Month.OCT },
+  { id: 'h13', date: '2026-10-23', name: "วันปิยมหาราช (Chulalongkorn Day)", month: Month.OCT },
+  { id: 'h14', date: '2026-12-05', name: "วันพ่อแห่งชาติ (Father's Day)", month: Month.DEC },
+  { id: 'h15', date: '2026-12-10', name: "วันรัฐธรรมนูญ (Constitution Day)", month: Month.DEC },
+  { id: 'h16', date: '2026-12-31', name: "วันสิ้นปี (New Year's Eve)", month: Month.DEC },
+];
+
+const INITIAL_ACTIVITIES: Activity[] = [
+  { id: 'a1', date: '2026-01-15', name: "เริ่มงานแรกหลัง Freeze (Start 0:00 น.)", type: 'Notice', month: Month.JAN },
+  { id: 'a2', date: '2026-01-31', name: "Region BKK มี Outing", type: 'Outing', month: Month.JAN },
+];
+
+const MOCK_DATA: ChangeRequest[] = [
+  {
+    id: '1',
+    crId: '1506/2025',
+    description: 'Migrate Cloud CL42393 Berlin-Pharmaceutical form AIMs Datacenter to Telehouse Datacenter',
+    date: '2026-01-02',
+    durationTime: '08:30 - 13:00',
+    item: '1',
+    workDay: 'Friday',
+    status: 'Notify to customer already',
+    configurators: [{ name: 'Somchai - 0812345678', team: 'Core IP' }],
+    engineers: [{ name: 'Wichai - 0899998888', team: 'Vendor A' }],
+    month: Month.JAN,
+    dueDate: '2026-01-05',
+    activityType: 'Migration',
+    requestTeam: 'Core Network',
+    requestPerson: 'Kaewta Nimruang'
+  }
+];
+
+const App: React.FC = () => {
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    const saved = localStorage.getItem('session_user_username');
+    if (saved) {
+      return USERS.find(u => u.username === saved) || null;
+    }
+    return null;
+  });
+
+  const [data, setData] = useState<ChangeRequest[]>(() => {
+    const saved = localStorage.getItem('cr_data');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        return parsed.map((item: any) => {
+          const migrateContacts = (contacts: any[] | undefined): ContactDetail[] => {
+            if (!contacts) return [];
+            return contacts.map(c => typeof c === 'string' ? { name: c, team: '' } : c);
+          };
+
+          return {
+            ...item,
+            configurators: migrateContacts(item.configurators),
+            engineers: migrateContacts(item.engineers)
+          };
+        });
+      } catch (e) {
+        return MOCK_DATA;
+      }
+    }
+    return MOCK_DATA;
+  });
+
+  const [holidays, setHolidays] = useState<Holiday[]>(() => {
+    const saved = localStorage.getItem('cr_holidays');
+    return saved ? JSON.parse(saved) : INITIAL_HOLIDAYS;
+  });
+
+  const [activities, setActivities] = useState<Activity[]>(() => {
+    const saved = localStorage.getItem('cr_activities');
+    return saved ? JSON.parse(saved) : INITIAL_ACTIVITIES;
+  });
+  
+  const [activeMonth, setActiveMonth] = useState<Month>(Month.JAN);
+  const [viewMode, setViewMode] = useState<'table' | 'calendar' | 'dashboard'>('table');
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isHolidayModalOpen, setIsHolidayModalOpen] = useState(false);
+  const [isActivityModalOpen, setIsActivityModalOpen] = useState(false);
+  const [editingTask, setEditingTask] = useState<ChangeRequest | null>(null);
+
+  const [filters, setFilters] = useState({ description: '', crId: '', team: '', date: '' });
+
+  useEffect(() => { localStorage.setItem('cr_data', JSON.stringify(data)); }, [data]);
+  useEffect(() => { localStorage.setItem('cr_holidays', JSON.stringify(holidays)); }, [holidays]);
+  useEffect(() => { localStorage.setItem('cr_activities', JSON.stringify(activities)); }, [activities]);
+  
+  useEffect(() => { 
+    if (currentUser) {
+      localStorage.setItem('session_user_username', currentUser.username); 
+    } else {
+      localStorage.removeItem('session_user_username');
+    }
+  }, [currentUser]);
+
+  const handleLogin = (user: User) => {
+    setCurrentUser(user);
+  };
+
+  const handleLogout = () => {
+    // Clear state and storage immediately
+    localStorage.removeItem('session_user_username');
+    setCurrentUser(null);
+  };
+
+  const sortedAndFilteredData = useMemo(() => {
+    const filtered = data.filter(item => {
+      return item.month === activeMonth &&
+             item.description.toLowerCase().includes(filters.description.toLowerCase()) &&
+             item.crId.toLowerCase().includes(filters.crId.toLowerCase()) &&
+             (!filters.team || item.requestTeam === filters.team) &&
+             (!filters.date || item.date === filters.date);
+    });
+    return [...filtered].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  }, [data, activeMonth, filters]);
+
+  const stats = useMemo(() => {
+    const monthData = data.filter(i => i.month === activeMonth);
+    return {
+      total: monthData.length,
+      completed: monthData.filter(i => i.status === 'Completed' || i.status === 'Notify to customer already').length,
+      pending: monthData.filter(i => i.status === 'Pending').length
+    };
+  }, [data, activeMonth]);
+
+  const handleAddOrUpdate = (formData: Omit<ChangeRequest, 'id'>) => {
+    if (editingTask) setData(prev => prev.map(item => item.id === editingTask.id ? { ...formData, id: editingTask.id } as ChangeRequest : item));
+    else setData(prev => [...prev, { ...formData, id: crypto.randomUUID() }]);
+    setIsFormOpen(false);
+    setEditingTask(null);
+  };
+
+  const handleEdit = (task: ChangeRequest) => {
+    setEditingTask(task);
+    setIsFormOpen(true);
+  };
+
+  const handleExport = () => {
+    const exportData = sortedAndFilteredData.map((item, index) => ({
+      'No.': index + 1,
+      'CR ID': item.crId,
+      'Qty Item': item.item,
+      'Description': item.description,
+      'Date': item.date,
+      'Time': item.durationTime,
+      'Due Date': item.dueDate,
+      'Activity Type': item.activityType,
+      'Request Team': item.requestTeam,
+      'Request Person': item.requestPerson,
+      'Work Day': item.workDay,
+      'Status': item.status,
+      'Configurators': item.configurators?.map(c => `${c.name} (${c.team || 'No Team'})`).join('; '),
+      'Engineers Onsite': item.engineers?.map(e => `${e.name} (${e.team || 'No Team'})`).join('; '),
+      'Approved By': item.approvedBy || 'N/A'
+    }));
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, `CR_List_${activeMonth}`);
+    XLSX.writeFile(wb, `Service_Change_Report_${activeMonth}_2026.xlsx`);
+  };
+
+  // If no user is logged in, show the Login Page
+  if (!currentUser) {
+    return <LoginPage onLogin={handleLogin} />;
+  }
+
+  const renderContent = () => {
+    switch (viewMode) {
+      case 'dashboard':
+        return <Dashboard data={data} activeMonth={activeMonth} />;
+      case 'calendar':
+        return (
+          <div className="animate-in fade-in slide-in-from-bottom-2">
+            <TaskCalendar 
+              data={data.filter(i => i.month === activeMonth)}
+              holidays={holidays.filter(h => h.month === activeMonth)}
+              activities={activities.filter(a => a.month === activeMonth)}
+              activeMonth={activeMonth}
+              onEdit={handleEdit}
+              requestTeams={REQUEST_TEAMS}
+            />
+          </div>
+        );
+      case 'table':
+      default:
+        return (
+          <div className="animate-in fade-in slide-in-from-bottom-2">
+            <TaskTable 
+              data={sortedAndFilteredData} 
+              holidays={holidays} 
+              onEdit={handleEdit} 
+              onDelete={id => setData(prev => prev.filter(i => i.id !== id))} 
+            />
+          </div>
+        );
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col animate-in fade-in duration-500">
+      <header className="bg-white border-b sticky top-0 z-30 shadow-sm">
+        <div className="max-w-[1600px] mx-auto px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="bg-indigo-600 text-white w-10 h-10 rounded-xl flex items-center justify-center shadow-lg"><i className="fa-solid fa-network-wired"></i></div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-800">Service Change Portal</h1>
+              <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">Infra Management</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-6">
+            {/* User Profile & Logout */}
+            <div className="flex items-center gap-3 pr-4 border-r border-slate-100">
+               <div className="w-9 h-9 rounded-full bg-indigo-600 flex items-center justify-center text-white text-xs font-black shadow-lg shadow-indigo-100 border-2 border-white ring-1 ring-slate-100 select-none">
+                 {currentUser.name.charAt(0)}
+               </div>
+               <div className="flex flex-col select-none">
+                 <span className="text-xs font-black text-slate-800 leading-none mb-0.5">{currentUser.name}</span>
+                 <span className="text-[9px] font-bold text-slate-400 uppercase tracking-tighter leading-none">{currentUser.department}</span>
+               </div>
+               <button 
+                 type="button"
+                 onClick={handleLogout}
+                 className="ml-2 w-10 h-10 rounded-xl flex items-center justify-center text-slate-300 hover:text-red-500 hover:bg-red-50 transition-all cursor-pointer group"
+                 title="Log Out"
+               >
+                 <i className="fa-solid fa-right-from-bracket text-lg group-hover:scale-110 transition-transform"></i>
+               </button>
+            </div>
+
+            <div className="flex bg-slate-100 p-1 rounded-lg">
+              <button 
+                type="button"
+                onClick={() => setViewMode('dashboard')}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-2 ${viewMode === 'dashboard' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                <i className="fa-solid fa-chart-pie"></i> Dashboard
+              </button>
+              <button 
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-2 ${viewMode === 'table' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                <i className="fa-solid fa-table-list"></i> Table
+              </button>
+              <button 
+                type="button"
+                onClick={() => setViewMode('calendar')}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-2 ${viewMode === 'calendar' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+              >
+                <i className="fa-solid fa-calendar-days"></i> Calendar
+              </button>
+            </div>
+            <div className="h-6 w-px bg-slate-200"></div>
+            <button type="button" onClick={() => setIsActivityModalOpen(true)} className="text-sm font-semibold text-slate-500 hover:text-indigo-600 cursor-pointer">Activities</button>
+            <button type="button" onClick={() => setIsHolidayModalOpen(true)} className="text-sm font-semibold text-slate-500 hover:text-red-600 cursor-pointer">Holidays</button>
+            <div className="h-6 w-px bg-slate-200"></div>
+            <button type="button" onClick={handleExport} className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm hover:bg-emerald-700 transition-colors cursor-pointer"><i className="fa-solid fa-file-excel"></i> Export</button>
+            <button type="button" onClick={() => { setEditingTask(null); setIsFormOpen(true); }} className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-md hover:bg-indigo-700 transition-colors cursor-pointer"><i className="fa-solid fa-plus"></i> New Request</button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-6 py-8">
+        <div className="mb-8 space-y-3">
+          {(holidays.filter(h => h.month === activeMonth).length > 0 || activities.filter(a => a.month === activeMonth).length > 0) && (
+            <div className="flex flex-wrap gap-3">
+              {holidays.filter(h => h.month === activeMonth).map(h => (
+                <div key={h.id} className="bg-red-50 border border-red-200 p-4 rounded-xl flex items-center gap-3 shadow-sm animate-in fade-in slide-in-from-top-2">
+                  <i className="fa-solid fa-calendar-day text-red-600"></i>
+                  <div><p className="text-sm font-bold text-red-800">{h.name}</p><p className="text-xs text-red-600">{h.date}</p></div>
+                </div>
+              ))}
+              {activities.filter(a => a.month === activeMonth).map(a => (
+                <div key={a.id} className="bg-indigo-50 border border-indigo-200 p-4 rounded-xl flex items-center gap-3 shadow-sm animate-in fade-in slide-in-from-top-2">
+                  <i className="fa-solid fa-bullhorn text-indigo-600"></i>
+                  <div><p className="text-sm font-bold text-indigo-800">{a.name}</p><p className="text-xs text-indigo-600">{a.date}</p></div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="mb-8 flex flex-col gap-6">
+          <div className="flex gap-1 bg-slate-200/50 p-1.5 rounded-xl w-fit shadow-inner overflow-x-auto max-w-full">
+            {MONTHS.map(m => (
+              <button key={m} onClick={() => setActiveMonth(m)} className={`px-5 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeMonth === m ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:bg-slate-200'}`}>{m}</button>
+            ))}
+          </div>
+          
+          {viewMode === 'table' && (
+            <div className="bg-white p-6 rounded-2xl border shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4 animate-in fade-in">
+              <div>
+                <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">CR ID</label>
+                <input type="text" placeholder="Search ID..." value={filters.crId} onChange={e => setFilters({...filters, crId: e.target.value})} className="w-full px-4 py-2 bg-slate-50 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Description</label>
+                <input type="text" placeholder="Search keywords..." value={filters.description} onChange={e => setFilters({...filters, description: e.target.value})} className="w-full px-4 py-2 bg-slate-50 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Request Team</label>
+                <select value={filters.team} onChange={e => setFilters({...filters, team: e.target.value})} className="w-full px-4 py-2 bg-slate-50 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none">
+                  <option value="">All Teams</option>
+                  {REQUEST_TEAMS.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Exact Date</label>
+                <input type="date" value={filters.date} onChange={e => setFilters({...filters, date: e.target.value})} className="w-full px-4 py-2 bg-slate-50 border rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {viewMode !== 'dashboard' && (
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+            <div className="bg-white p-5 rounded-2xl border shadow-sm transition-transform hover:scale-[1.02]"><p className="text-xs font-bold text-slate-500 uppercase">Total Requests</p><h4 className="text-2xl font-black">{stats.total}</h4></div>
+            <div className="bg-white p-5 rounded-2xl border shadow-sm transition-transform hover:scale-[1.02]"><p className="text-xs font-bold text-slate-500 uppercase">Completed</p><h4 className="text-2xl font-black text-emerald-600">{stats.completed}</h4></div>
+            <div className="bg-white p-5 rounded-2xl border shadow-sm transition-transform hover:scale-[1.02]"><p className="text-xs font-bold text-slate-500 uppercase">Pending</p><h4 className="text-2xl font-black text-amber-600">{stats.pending}</h4></div>
+            <div className="bg-white p-5 rounded-2xl border shadow-sm transition-transform hover:scale-[1.02]"><p className="text-xs font-bold text-slate-500 uppercase">Efficiency Rate</p><h4 className="text-2xl font-black text-indigo-600">{stats.total > 0 ? Math.round((stats.completed / stats.total) * 100) : 0}%</h4></div>
+          </div>
+        )}
+
+        {renderContent()}
+      </main>
+
+      {isFormOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300">
+          <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl p-8 max-h-[90vh] overflow-y-auto animate-in zoom-in-95">
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="text-xl font-bold text-slate-800">{editingTask ? 'Edit Change Request' : 'New Change Request'}</h3>
+              <button type="button" onClick={() => setIsFormOpen(false)} className="text-slate-400 hover:text-slate-600 transition-colors p-2 cursor-pointer"><i className="fa-solid fa-xmark text-xl"></i></button>
+            </div>
+            <TaskForm 
+               activeMonth={activeMonth} 
+               existingData={data} 
+               holidays={holidays} 
+               onSubmit={handleAddOrUpdate} 
+               onCancel={() => setIsFormOpen(false)} 
+               initialData={editingTask}
+               currentUser={currentUser}
+            />
+          </div>
+        </div>
+      )}
+
+      {isHolidayModalOpen && <HolidayModal holidays={holidays} onAdd={h => setHolidays(prev => [...prev, { ...h, id: crypto.randomUUID() }])} onDelete={id => setHolidays(prev => prev.filter(h => h.id !== id))} onClose={() => setIsHolidayModalOpen(false)} />}
+      {isActivityModalOpen && <ActivityModal activities={activities} onAdd={a => setActivities(prev => [...prev, { ...a, id: crypto.randomUUID() }])} onDelete={id => setActivities(prev => prev.filter(a => a.id !== id))} onClose={() => setIsActivityModalOpen(false)} />}
+    </div>
+  );
+};
+
+export default App;
